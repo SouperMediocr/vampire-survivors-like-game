@@ -18,7 +18,19 @@ const player = {
 	health: 100,
 	maxExp: 10,
 	exp: 0,
+	weapon: 1,
 };
+if (player.weapon === 1)
+{
+	const weapon = {
+		name: "Pistol",
+		damage: 3,
+		fireRate: 0.75,
+		velocity: 250,
+		accuracy: 0.95,
+	}
+
+}	
 
 let enemyCount = 0;
 let enemyarraylist = [];
@@ -191,7 +203,20 @@ function frame(time)
         }
         
     }
-
+	for (const exp of expArrayList)
+	{
+		if (getDistanceFromExp(exp) < 100)
+		{
+			const angle = Math.atan2(player.y - exp.y, player.x - exp.x);
+			exp.x += Math.cos(angle) * 5;
+			exp.y += Math.sin(angle) * 5;
+		}
+		if (getDistanceFromExp(exp) < player.size)
+		{
+			player.exp += exp.value;
+			expArrayList.splice(expArrayList.indexOf(exp), 1);
+		}
+	}
 	update(delta);
 	draw();
 	requestAnimationFrame(frame);
@@ -414,6 +439,29 @@ function createExp(x, y, value)
 	};
 	expArrayList.push(exp);
 	
+}
+
+function getDistanceFromExp(exp)
+{
+	return Math.hypot(player.x - exp.x, player.y - exp.y);
+}
+
+function findClosestEnemies(amount)
+{
+	let closestEnemy = null;
+	let closestDistance = Infinity;
+
+	for (const enemy of enemyarraylist)
+	{
+		const distance = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+		if (distance < closestDistance)
+		{
+			closestDistance = distance;
+			closestEnemy = enemy;
+		}
+	}
+
+	return closestEnemy;
 }
 
 requestAnimationFrame(frame);
