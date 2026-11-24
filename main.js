@@ -13,27 +13,31 @@ const player = {
 	x: canvas.width / 2,
 	y: canvas.height / 2,
 	size: 32,
-	speed: 220,
+	speed: 225,
 	maxHealth: 100,
 	health: 100,
-	maxExp: 10,
+	maxExp: 15,
 	exp: 0,
+	level: 1,
 	weapon: 1,
 };
-if (player.weapon === 1)
-{
-	const weapon = {
+const weapons = {
+	weapon1: {
 		name: "Pistol",
-		damage: 3,
+		damage: 5.5,
 		fireRate: 0.75,
-		velocity: 250,
-		accuracy: 0.95,
-	}
-
-}	
+		velocity: 7.5,
+		accuracy: 0.05,
+		framesTillNextFire: (60 * 0.75),
+		lifetime: 90,
+		shots: 1,
+		pierce: 1,
+	},
+};
 
 let enemyCount = 0;
 let enemyarraylist = [];
+let projectileArrayList = [];
 
 window.addEventListener("resize", () => {
 	canvas.width = window.innerWidth;
@@ -55,6 +59,12 @@ window.addEventListener("keydown", (event) => {
 	const key = event.key.toLowerCase();
 	if (movementKeys.has(key)) event.preventDefault();
 	keys.add(key);
+	if (event.code === "Space") {
+		testingLevelUp();
+	}
+	if (event.code === "KeyL") {
+		setFrameCountHigh();
+	}
 });
 
 window.addEventListener("keyup", (event) => {
@@ -93,6 +103,14 @@ function draw() {
 		context.arc(exp.x, exp.y, 6, 0, Math.PI * 2);
 		context.fill();
 	}
+
+	context.fillStyle = "#d2fb00";
+	for (const projectile of projectileArrayList) 
+		{
+			context.beginPath();
+			context.arc(projectile.x, projectile.y, 4, 0, Math.PI * 2);
+			context.fill();
+		}
 
 	context.fillStyle = "#ffffff";
 	for (const enemy of enemyarraylist) {
@@ -135,6 +153,12 @@ function draw() {
 	const healthBarY = 12;
 	const healthBarBorderWidth = 2;
 	const healthRatio = Math.max(0, Math.min(1, player.health / player.maxHealth));
+	const expBarWidth = Math.min(250, Math.max(0, canvas.width - 40));
+	const expBarHeight = 15;
+	const expBarX = Math.floor((canvas.width - expBarWidth) / 2);
+	const expBarY = 40;
+	const expBarBorderWidth = 1;
+	const expRatio = Math.max(0, Math.min(1, player.exp / player.maxExp));
 
 	context.fillStyle = "#ffffff";
 	context.fillRect(healthBarX, healthBarY, healthBarWidth, healthBarHeight);
@@ -161,12 +185,49 @@ function draw() {
 		canvas.width / 2,
 		healthBarY + healthBarHeight / 2
 	);
+	context.fillStyle = "#ffffff";
+	context.fillRect(expBarX, expBarY, expBarWidth, expBarHeight);
+	context.fillStyle = "#1d0461";
+	context.fillRect(
+		expBarX + expBarBorderWidth,
+		expBarY + expBarBorderWidth,
+		Math.max(0, expBarWidth - expBarBorderWidth * 2),
+		expBarHeight - expBarBorderWidth * 2
+
+	);
+	context.fillStyle = "#264ed2";
+	context.fillRect(
+		expBarX + expBarBorderWidth,
+		expBarY + expBarBorderWidth,
+		Math.max(0, expBarWidth - expBarBorderWidth * 2) * expRatio,
+		expBarHeight - expBarBorderWidth * 2
+	);
+	context.fillStyle = "#ffffff";
+	context.font = "14px sans-serif";
+	context.textAlign = "center";
+	context.textBaseline = "middle";
+	context.fillText(
+		`Level: ${player.level}`,
+		canvas.width / 2,
+		(expBarY + expBarHeight / 2) + 1
+	);
 	context.restore();
 }
 
 let previousTime = 0;
 let framecount = 0;
 let framesUntilNextSpawn = 0;
+
+
+
+
+
+
+
+
+
+
+
 function frame(time) 
 {
 	if (impactFramesRemaining > 0) {
@@ -177,23 +238,30 @@ function frame(time)
 	}
 
 	const delta = Math.min((time - previousTime) / 1000, 0.05);
+	const frameDt = delta * 60;
 	previousTime = time;
     framecount++;
-	const spawnInterval = Math.max(10, 60 - framecount / 600);
+
+	const spawnInterval = Math.max(1, 45 - framecount / 380);
 	if (framesUntilNextSpawn <= 0) {
 		spawnEnemy();
 		framesUntilNextSpawn = spawnInterval;
 	}
 	framesUntilNextSpawn--;
+
+	checkFireCD(delta);
 	moveCamera();
-	bouncePlayer();
+	bouncePlayer(frameDt);
+
+	let cellMap = assignCellsToEnemies();
+
     for (const enemy of enemyarraylist) 
     {
 		enemy.immunityTimer -= 1;
 		if (enemy.immunityTimer < 0) enemy.immunityTimer = 0;
 		checkEnemyCollisionsWithPlayer(enemy);
 		moveEnemy(enemy, delta);
-		bounceEnemy(enemy);
+		bounceEnemy(enemy, frameDt);
         for (const otherEnemy of enemyarraylist)
         {
             if (enemy.id !== otherEnemy.id)
@@ -203,6 +271,7 @@ function frame(time)
         }
         
     }
+
 	for (const exp of expArrayList)
 	{
 		if (getDistanceFromExp(exp) < 100)
@@ -214,9 +283,19 @@ function frame(time)
 		if (getDistanceFromExp(exp) < player.size)
 		{
 			player.exp += exp.value;
+			checkLevelUp();
 			expArrayList.splice(expArrayList.indexOf(exp), 1);
 		}
 	}
+
+	for (const projectile of projectileArrayList)
+	{
+		if (projectile != null)
+		{
+			moveProjectile(projectile, frameDt);
+		}
+	}
+
 	update(delta);
 	draw();
 	requestAnimationFrame(frame);
@@ -234,16 +313,17 @@ function spawnEnemy()
 		x,
 		y,
 		size: 24,
-		speed: 75,
-		health: 10,
-		damage: 5 + (framecount / 660),
+		speed: 75 + (framecount ** 1.15 / 10000),
+		health: 10 + (framecount ** 1.15 / 10000),
+		damage: 5 + (framecount ** 1.15 / 24000),
 		turnSpeed: 2.5,
 		facingDirection: 0,
 		id: enemyCount++,
-		immunityTimer: 20,
+		immunityTimer: 10,
 		bounceAngle: 0,
 		bounceStepsLeft: 0,
-		expValue: 1 + (framecount / 660)
+		expValue: 1 + (framecount / 3000),
+		cellkey: null,
 	};
 	enemy.facingDirection = AngleBetweenEnemyAndPlayer(enemy);
 	enemyarraylist.push(enemy);
@@ -256,6 +336,7 @@ function AngleBetweenEnemyAndPlayer(enemy)
 
 function pushEnemyAwayFromOtherEnemy(enemy, otherEnemy)
 {
+	
     const distance = Math.hypot(enemy.x - otherEnemy.x, enemy.y - otherEnemy.y);
     if (distance >= enemy.size) return;
 
@@ -266,11 +347,13 @@ function pushEnemyAwayFromOtherEnemy(enemy, otherEnemy)
 let scrollSpeed = 0.65;
 let cx = 0;
 let cy = 0;
+let bounds = 1/3;
+let bounds2 = 2/3;
 function moveCamera()
 {
-	if (player.x  > canvas.width * (3/4))
+	if (player.x  > canvas.width * (bounds2))
 	{
-		const speedMult = ((player.x - (canvas.width * (3/4))) / 10);
+		const speedMult = ((player.x - (canvas.width * (bounds2))) / 10);
 		player.x -= scrollSpeed * speedMult;
 		for (const enemy of enemyarraylist)
 		{
@@ -280,12 +363,15 @@ function moveCamera()
 		{
 			exp.x -= scrollSpeed * speedMult;
 		}
-		
+		for (const projectile of projectileArrayList)
+		{
+			projectile.x -= scrollSpeed * speedMult;
+		}
 		cx += scrollSpeed * speedMult;
 	}
-	if (player.x < canvas.width * (1/4))
+	if (player.x < canvas.width * (bounds))
 	{
-		const speedMult = ((canvas.width * (1/4)) - player.x) / 10;
+		const speedMult = ((canvas.width * (bounds)) - player.x) / 10;
 		player.x += scrollSpeed * speedMult;
 		for (const enemy of enemyarraylist)
 		{
@@ -295,11 +381,15 @@ function moveCamera()
 		{
 			exp.x += scrollSpeed * speedMult;
 		}
+		for (const projectile of projectileArrayList)
+		{
+			projectile.x += scrollSpeed * speedMult;
+		}
 		cx -= scrollSpeed * speedMult;
 	}
-	if (player.y > canvas.height * (3/4))
+	if (player.y > canvas.height * (bounds2))
 	{
-		const speedMult = ((player.y - (canvas.height * (3/4))) / 10);
+		const speedMult = ((player.y - (canvas.height * (bounds2))) / 10);
 		player.y -= scrollSpeed * speedMult;
 		for (const enemy of enemyarraylist)
 		{
@@ -309,11 +399,15 @@ function moveCamera()
 		{
 			exp.y -= scrollSpeed * speedMult;
 		}
+		for (const projectile of projectileArrayList)
+		{
+			projectile.y -= scrollSpeed * speedMult;
+		}
 		cy -= scrollSpeed * speedMult;
 	}
-	if (player.y < canvas.height * (1/4))
+	if (player.y < canvas.height * (bounds))
 	{
-		const speedMult = ((canvas.height * (1/4)) - player.y) / 10;
+		const speedMult = ((canvas.height * (bounds)) - player.y) / 10;
 		player.y += scrollSpeed * speedMult;
 		for (const enemy of enemyarraylist)
 		{
@@ -323,12 +417,17 @@ function moveCamera()
 		{
 			exp.y += scrollSpeed * speedMult;
 		}
+		for (const projectile of projectileArrayList)
+		{
+			projectile.y += scrollSpeed * speedMult;
+		}
 		cy += scrollSpeed * speedMult;
 	}
 }
 
 function moveEnemy(enemy, delta)
 {
+	if (amountOfEnemiesInRange(enemy, 25) > 6) return;
 	const targetAngle = AngleBetweenEnemyAndPlayer(enemy);
 		const angleDifference = Math.atan2(
 			Math.sin(targetAngle - enemy.facingDirection),
@@ -393,6 +492,13 @@ function bounceEnemyFromPlayer(enemy)
 	
 	
 }
+function bounceEnemyFromProjectile(enemy, projectile)
+{
+	impactFramesRemaining = 0;
+	enemy.bounceAngle = projectile.angle
+	enemy.bounceStepsLeft = 5;
+}
+
 
 function bouncePlayerFromEnemy(enemy)
 {
@@ -400,12 +506,12 @@ function bouncePlayerFromEnemy(enemy)
 	player.bounceStepsLeft = 5;
 }
 
-function bounceEnemy(enemy)
+function bounceEnemy(enemy, frameDt)
 {
 	if (enemy.bounceStepsLeft > 1)
 	{
-		enemy.x += Math.cos(enemy.bounceAngle) * enemy.bounceStepsLeft;
-		enemy.y += Math.sin(enemy.bounceAngle) * enemy.bounceStepsLeft;
+		enemy.x += Math.cos(enemy.bounceAngle) * enemy.bounceStepsLeft * frameDt;
+		enemy.y += Math.sin(enemy.bounceAngle) * enemy.bounceStepsLeft * frameDt;
 		enemy.bounceStepsLeft--;
 	}
 	else 
@@ -415,12 +521,12 @@ function bounceEnemy(enemy)
 
 }
 
-function bouncePlayer()
+function bouncePlayer(frameDt)
 {
 	if (player.bounceStepsLeft > 1)
 	{
-		player.x += Math.cos(player.bounceAngle) * player.bounceStepsLeft;
-		player.y += Math.sin(player.bounceAngle) * player.bounceStepsLeft;
+		player.x += Math.cos(player.bounceAngle) * player.bounceStepsLeft * frameDt;
+		player.y += Math.sin(player.bounceAngle) * player.bounceStepsLeft * frameDt;
 		player.bounceStepsLeft--;
 	}
 	else
@@ -446,22 +552,183 @@ function getDistanceFromExp(exp)
 	return Math.hypot(player.x - exp.x, player.y - exp.y);
 }
 
-function findClosestEnemies(amount)
+function findClosestEnemies(amount, maxDistance = Infinity)
 {
-	let closestEnemy = null;
-	let closestDistance = Infinity;
+	if (!Number.isInteger(amount) || amount <= 0) return [];
 
+	return enemyarraylist
+		.map((enemy) => ({
+			enemy,
+			distance: Math.hypot(player.x - enemy.x, player.y - enemy.y),
+		}))
+		.filter(({ distance }) => distance <= maxDistance)
+		.sort((a, b) => a.distance - b.distance)
+		.slice(0, amount)
+		.map(({ enemy }) => enemy);
+}
+
+function getWeapon()
+{
+	return weapons["weapon" + player.weapon];
+}
+
+function checkFireCD(delta)
+{
+	const weapon = getWeapon();
+	if (!weapon) return;
+
+	if (weapon.framesTillNextFire > 0)
+	{
+		weapon.framesTillNextFire--;
+	}
+	else
+	{
+		weapon.framesTillNextFire = 60 * weapon.fireRate;
+		fireWeapon(weapon);
+	}
+}
+let distance = 0;
+function fireWeapon(weapon)
+{
+	for (let i = 0; i < weapon.shots; i++)
+	{
+		const target = findClosestEnemies(1, 350)[0];
+		if (!target) return;
+		distance = Math.hypot(player.x - target.x, player.y - target.y);
+		const travelTime = distance / (weapon.velocity * 60);
+		const predictedTargetX = target.x + Math.cos(target.facingDirection) * target.speed * travelTime;
+		const predictedTargetY = target.y + Math.sin(target.facingDirection) * target.speed * travelTime;
+		const fireAngle = Math.atan2(predictedTargetY - player.y, predictedTargetX - player.x);
+		const projectile = 
+		{
+			angle: fireAngle + (weapon.accuracy * ((i + 1) % 2 === 0 ? -1 : 1) * Math.trunc((i + 1) / 2)),
+			x: player.x + Math.cos(fireAngle) * 3,
+			y: player.y + Math.sin(fireAngle) * 3,
+			velocity: weapon.velocity,
+			damage: (i === 0 ? weapon.damage : weapon.damage * 0.33),
+			accuracy: weapon.accuracy,
+			pierce: (i === 0 ? weapon.pierce : 1),
+			lifetime: weapon.lifetime,
+			enemiesHit: [],
+		}
+	
+	
+		projectileArrayList.push(projectile);
+	};
+	
+	
+}
+
+function moveProjectile(projectile, frameDt)
+{
+	projectile.x += Math.cos(projectile.angle) * projectile.velocity * frameDt;
+	projectile.y += Math.sin(projectile.angle) * projectile.velocity * frameDt;
+	projectile.lifetime -= frameDt;
+	if (projectile.lifetime <= 0)
+	{
+		projectileArrayList.splice(projectileArrayList.indexOf(projectile), 1);
+		return;
+	}
+	
 	for (const enemy of enemyarraylist)
 	{
-		const distance = Math.hypot(player.x - enemy.x, player.y - enemy.y);
-		if (distance < closestDistance)
+		if (Math.hypot(projectile.x - enemy.x, projectile.y - enemy.y) < enemy.size - 2)
 		{
-			closestDistance = distance;
-			closestEnemy = enemy;
+			if (projectile.enemiesHit.includes(enemy)) return;
+			projectile.enemiesHit.push(enemy);
+			enemy.health -= projectile.damage;
+			bounceEnemyFromProjectile(enemy, projectile);
+			projectile.pierce -= 1;
+			if (projectile.pierce < 0)
+			{
+				projectileArrayList.splice(projectileArrayList.indexOf(projectile), 1);
+			}
+
+			if (enemy.health <= 0)
+			{
+				removeEnemy(enemy);
+			}
+			
+			return;
 		}
 	}
+}
 
-	return closestEnemy;
+function checkLevelUp()
+{
+	if (player.exp >= player.maxExp)
+	{
+		player.exp = 0;
+		player.level +=1;
+		player.maxExp *= 1.25;
+		player.maxHealth += 10;
+		player.health += (player.maxHealth * 0.25);
+		if (player.health > player.maxHealth) 
+		{
+			player.health = player.maxHealth;
+		}
+		getWeapon().fireRate *= 0.95;
+		getWeapon().damage *= 1.05;
+		
+		if (player.level % 5 === 0)
+			{
+				getWeapon().shots += 1;
+			}
+		if (player.level % 3 === 0)
+		{
+			getWeapon().pierce +=1;
+		}
+		
+	}
+	else
+	{
+		return;
+	}
+}
+function testingLevelUp()
+{
+	player.exp = player.maxExp;
+	checkLevelUp();
+}
+
+function amountOfEnemiesInRange(enemy, range)
+{
+	let i = 0;
+	for (const otherEnemy of enemyarraylist)
+	{
+		if (enemy.id !== otherEnemy.id)
+		{
+			const distance = Math.hypot(enemy.x - otherEnemy.x, enemy.y - otherEnemy.y);
+			if (distance <= range)
+			{
+				i++;
+			}
+		}
+	}
+	return i;
+}
+
+function setFrameCountHigh()
+{
+	framecount = 150000;
+}
+
+function assignCellsToEnemies()
+{
+	const cellMap = new Map()
+	{
+		for (const enemy of enemyarraylist)
+		{
+			const cellKey = "X" + Math.floor(enemy.x / 25) + "Y" + Math.floor(enemy.y / 25);
+			if (!cellMap.has(cellKey)) 
+			{
+				cellMap.set(cellKey, []);
+			}
+			cellMap.get(cellKey).push(enemy);
+			enemy.cellKey = cellKey;
+		}
+	}
+	return cellMap;
 }
 
 requestAnimationFrame(frame);
