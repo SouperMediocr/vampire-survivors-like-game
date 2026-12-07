@@ -19,7 +19,7 @@ const player = {
 	maxExp: 15,
 	exp: 0,
 	level: 1,
-	weapon: 1,
+	weapon: 3,
 };
 const weapons = {
 	weapon1: {
@@ -32,12 +32,39 @@ const weapons = {
 		lifetime: 90,
 		shots: 1,
 		pierce: 1,
+		weaponType: "ranged",
+	},
+	weapon2: {
+		name: "Shotgun",
+		damage: 3,
+		fireRate: 1.5,
+		velocity: 9,
+		accuracy: 0.15,
+		framesTillNextFire: (60 * 1.5),
+		lifetime: 60,
+		shots: 5,
+		pierce: 1,
+		randomSpread: 0.2,
+		weaponType: "ranged",
+	},
+	weapon3: {
+		name: "Sword",
+		damage: 10,
+		fireRate: 1,
+		range: 100,
+		framesTillNextFire: (60 * 1),
+		lifetime: 30,
+		shots: 1,
+		pierce: 999,
+		weaponType: "melee",
+		arcSize: 1,
 	},
 };
 
 let enemyCount = 0;
 let enemyarraylist = [];
 let projectileArrayList = [];
+const CellSize = 25;
 
 window.addEventListener("resize", () => {
 	canvas.width = window.innerWidth;
@@ -104,7 +131,7 @@ function draw() {
 		context.fill();
 	}
 
-	context.fillStyle = "#d2fb00";
+	context.fillStyle = "#d1fb00ad";
 	for (const projectile of projectileArrayList) 
 		{
 			context.beginPath();
@@ -112,13 +139,20 @@ function draw() {
 			context.fill();
 		}
 
-	context.fillStyle = "#ffffff";
+	context.restore();
+
+	
 	for (const enemy of enemyarraylist) {
 		const radius = enemy.size / 2;
 		const indicatorSize = 11;
 
 		context.beginPath();
 		context.arc(enemy.x, enemy.y, radius, 0, Math.PI * 2);
+		context.fillStyle = "#ffffff";
+		if (framecount - enemy.timeSinceLastHit < 8)
+		{
+			context.fillStyle = "#ff0000";
+		}
 		context.fill();
 
 		context.save();
@@ -140,6 +174,16 @@ function draw() {
 		player.size,
 		player.size
 	);
+	for (const sword of meleeWeaponArrayList)
+	{
+		context.beginPath();
+		context.moveTo(sword.x, sword.y);
+		context.lineTo(sword.x2, sword.y2);
+		context.lineWidth = 6;
+		context.lineCap = "round";
+		context.strokeStyle = "#f3f5cd";
+		context.stroke();
+	}
 	context.restore();
 
 	context.save();
@@ -212,22 +256,36 @@ function draw() {
 		(expBarY + expBarHeight / 2) + 1
 	);
 	context.restore();
+	for (const textEntity of textEntities) {
+		context.save();
+		context.font = `${textEntity.fontSize}px sans-serif`;
+		context.fillStyle = textEntity.color;
+		context.textAlign = "center";
+		context.textBaseline = "middle";
+		context.fillText(textEntity.text, textEntity.x, textEntity.y);
+		context.restore();
+		textEntity.duration -= 1;
+		if (textEntity.duration <= 0) {
+			textEntities.splice(textEntities.indexOf(textEntity), 1);
+		}
+	}
 }
+
+
+
+
+
+
+
+
+
+
+
+// Game Loop; this is where the game... loops. get it?
 
 let previousTime = 0;
 let framecount = 0;
 let framesUntilNextSpawn = 0;
-
-
-
-
-
-
-
-
-
-
-
 function frame(time) 
 {
 	if (impactFramesRemaining > 0) {
@@ -242,27 +300,40 @@ function frame(time)
 	previousTime = time;
     framecount++;
 
-	const spawnInterval = Math.max(1, 45 - framecount / 380);
-	if (framesUntilNextSpawn <= 0) {
-		spawnEnemy();
-		framesUntilNextSpawn = spawnInterval;
+	const spawnInterval = Math.max(1, 50 * (0.99 ** (framecount / 1400)));
+	if (Math.random() * 100 > (0.99 ** (framecount / 1400)) * 100)
+	{
+		for (let i = 0; i < 2; i++)
+		{
+			spawnEnemy();
+			framesUntilNextSpawn = spawnInterval;
+		}
+	}
+	else
+	{
+		if (framesUntilNextSpawn <= 0)
+		{
+			spawnEnemy();
+			framesUntilNextSpawn = spawnInterval;
+		}
 	}
 	framesUntilNextSpawn--;
 
-	checkFireCD(delta);
+let cellMap = assignCellsToEnemies();
+
+	checkFireCD(delta, cellMap);
 	moveCamera();
 	bouncePlayer(frameDt);
-
-	let cellMap = assignCellsToEnemies();
 
     for (const enemy of enemyarraylist) 
     {
 		enemy.immunityTimer -= 1;
 		if (enemy.immunityTimer < 0) enemy.immunityTimer = 0;
 		checkEnemyCollisionsWithPlayer(enemy);
-		moveEnemy(enemy, delta);
+		moveEnemy(enemy, delta, cellMap);
 		bounceEnemy(enemy, frameDt);
-        for (const otherEnemy of enemyarraylist)
+		const nearbyEnemiesList = findNearbyEnemies(enemy, cellMap);
+        for (const otherEnemy of nearbyEnemiesList)
         {
             if (enemy.id !== otherEnemy.id)
             {
@@ -292,8 +363,18 @@ function frame(time)
 	{
 		if (projectile != null)
 		{
-			moveProjectile(projectile, frameDt);
+			moveProjectile(projectile, frameDt, cellMap);
 		}
+	}	
+
+	for (const sword of meleeWeaponArrayList)
+	{
+		moveMeleeWeapon(sword, frameDt);
+	}
+
+	for (const textEntity of textEntities)
+{
+		textEntity.y -= 0.25;
 	}
 
 	update(delta);
@@ -303,8 +384,22 @@ function frame(time)
 
 function spawnEnemy() 
 {
-	const spawnRadius = 800;
-	const angle = Math.random() * Math.PI * 2;
+	let angle;
+	let spawnAngle;
+	const spawnRadius = 1000;
+	if (enemyarraylist.length > 0 && Math.random() > (0.5 - (framecount / 100000)))
+	{
+		const selectedEnemy = enemyarraylist[Math.floor(Math.random() * enemyarraylist.length)];
+		spawnAngle = AngleBetweenEnemyAndPlayer(selectedEnemy);
+	}
+	if (spawnAngle != null)
+	{
+		angle = spawnAngle + (Math.random() * 0.5 - 0.25);
+	}
+	else
+	{
+		angle = Math.random() * Math.PI * 2;
+	}
 	const x = player.x + (Math.cos(angle) * spawnRadius);
 	const y = player.y + (Math.sin(angle) * spawnRadius);
 
@@ -313,17 +408,21 @@ function spawnEnemy()
 		x,
 		y,
 		size: 24,
-		speed: 75 + (framecount ** 1.15 / 10000),
-		health: 10 + (framecount ** 1.15 / 10000),
-		damage: 5 + (framecount ** 1.15 / 24000),
+		speed: Math.min(((Math.random() * 0.2) + 0.9) * (75 + (framecount ** 1.15 / 8000)), 500),
+		health: 10 + (framecount ** 1.25 / 12000),
+		damage: 10 + (framecount ** 1.25 / 15000),
 		turnSpeed: 2.5,
 		facingDirection: 0,
 		id: enemyCount++,
 		immunityTimer: 10,
 		bounceAngle: 0,
 		bounceStepsLeft: 0,
-		expValue: 1 + (framecount / 3000),
-		cellkey: null,
+		expValue: 1 + (framecount / 2500),
+		cellkeyX: null,
+		cellkeyY: null,
+		timeSinceLastHit: 0,
+		targetScore: 0,
+		isDead: false,
 	};
 	enemy.facingDirection = AngleBetweenEnemyAndPlayer(enemy);
 	enemyarraylist.push(enemy);
@@ -338,12 +437,18 @@ function pushEnemyAwayFromOtherEnemy(enemy, otherEnemy)
 {
 	
     const distance = Math.hypot(enemy.x - otherEnemy.x, enemy.y - otherEnemy.y);
+    if (distance === 0) {
+        enemy.x += enemy.size;
+        return;
+    }
     if (distance >= enemy.size) return;
 
     const pushDistance = enemy.size - distance;
     enemy.x += ((enemy.x - otherEnemy.x) / distance) * pushDistance;
     enemy.y += ((enemy.y - otherEnemy.y) / distance) * pushDistance;
 }
+
+
 let scrollSpeed = 0.65;
 let cx = 0;
 let cy = 0;
@@ -367,6 +472,10 @@ function moveCamera()
 		{
 			projectile.x -= scrollSpeed * speedMult;
 		}
+		for (const textEntity of textEntities)
+		{
+			textEntity.x -= scrollSpeed * speedMult;
+		}
 		cx += scrollSpeed * speedMult;
 	}
 	if (player.x < canvas.width * (bounds))
@@ -384,6 +493,10 @@ function moveCamera()
 		for (const projectile of projectileArrayList)
 		{
 			projectile.x += scrollSpeed * speedMult;
+		}
+		for (const textEntity of textEntities)
+		{
+			textEntity.x += scrollSpeed * speedMult;
 		}
 		cx -= scrollSpeed * speedMult;
 	}
@@ -403,6 +516,10 @@ function moveCamera()
 		{
 			projectile.y -= scrollSpeed * speedMult;
 		}
+		for (const textEntity of textEntities)
+		{
+			textEntity.y -= scrollSpeed * speedMult;
+		}
 		cy -= scrollSpeed * speedMult;
 	}
 	if (player.y < canvas.height * (bounds))
@@ -421,13 +538,17 @@ function moveCamera()
 		{
 			projectile.y += scrollSpeed * speedMult;
 		}
+		for (const textEntity of textEntities)
+		{
+			textEntity.y += scrollSpeed * speedMult;
+		}
 		cy += scrollSpeed * speedMult;
 	}
 }
 
-function moveEnemy(enemy, delta)
+function moveEnemy(enemy, delta, cellMap)
 {
-	if (amountOfEnemiesInRange(enemy, 25) > 6) return;
+	if (amountOfEnemiesInRange(enemy, 25, cellMap) > 6) return;
 	const targetAngle = AngleBetweenEnemyAndPlayer(enemy);
 		const angleDifference = Math.atan2(
 			Math.sin(targetAngle - enemy.facingDirection),
@@ -451,6 +572,8 @@ function moveEnemy(enemy, delta)
 
 function removeEnemy(enemy) 
 {
+  if (enemy.isDead) return;
+  enemy.isDead = true;
   enemyarraylist = enemyarraylist.filter((current) => current.id !== enemy.id);
   createExp(enemy.x, enemy.y, enemy.expValue);
 }
@@ -572,7 +695,7 @@ function getWeapon()
 	return weapons["weapon" + player.weapon];
 }
 
-function checkFireCD(delta)
+function checkFireCD(delta, cellMap)
 {
 	const weapon = getWeapon();
 	if (!weapon) return;
@@ -581,35 +704,53 @@ function checkFireCD(delta)
 	{
 		weapon.framesTillNextFire--;
 	}
+	else if (weapon.weaponType === "melee")
+	{
+		if (fireMeleeWeapon(weapon, cellMap))
+		{
+			weapon.framesTillNextFire = 60 * weapon.fireRate;
+		}
+	}
 	else
 	{
 		weapon.framesTillNextFire = 60 * weapon.fireRate;
-		fireWeapon(weapon);
+		fireWeapon(weapon, cellMap);
 	}
 }
 let distance = 0;
-function fireWeapon(weapon)
+
+function fireWeapon(weapon, cellMap)
 {
+	if (weapon.weaponType === "melee")
+	{
+		fireMeleeWeapon(weapon, cellMap);
+		return;
+	}
+	
 	for (let i = 0; i < weapon.shots; i++)
 	{
-		const target = findClosestEnemies(1, 350)[0];
+		const enemyTargets = findClosestEnemies(5, 350);
+		for (const enemy of enemyTargets)
+		{
+			enemy.targetScore = amountOfEnemiesInRange(enemy, 25, cellMap);
+		}
+		const target = enemyTargets.sort((a, b) => b.targetScore - a.targetScore)[0];
 		if (!target) return;
 		distance = Math.hypot(player.x - target.x, player.y - target.y);
-		const travelTime = distance / (weapon.velocity * 60);
-		const predictedTargetX = target.x + Math.cos(target.facingDirection) * target.speed * travelTime;
-		const predictedTargetY = target.y + Math.sin(target.facingDirection) * target.speed * travelTime;
-		const fireAngle = Math.atan2(predictedTargetY - player.y, predictedTargetX - player.x);
+		const fireAngle = Math.atan2(target.y - player.y, target.x - player.x);
 		const projectile = 
 		{
-			angle: fireAngle + (weapon.accuracy * ((i + 1) % 2 === 0 ? -1 : 1) * Math.trunc((i + 1) / 2)),
+			angle: fireAngle + (Math.random() * weapon.randomSpread * 2 - weapon.randomSpread) + (weapon.accuracy * ((i + 1) % 2 === 0 ? -1 : 1) * Math.trunc((i + 1) / 2)),
 			x: player.x + Math.cos(fireAngle) * 3,
 			y: player.y + Math.sin(fireAngle) * 3,
 			velocity: weapon.velocity,
-			damage: (i === 0 ? weapon.damage : weapon.damage * 0.33),
+			damage: (i === 0 ? weapon.damage :(player.weapon === 2 ? weapon.damage : weapon.damage * 0.66)),
 			accuracy: weapon.accuracy,
-			pierce: (i === 0 ? weapon.pierce : 1),
+			pierce: (i === 0 ? weapon.pierce :(player.weapon === 2 ? weapon.pierce : Math.ceil(weapon.pierce / 4))),
 			lifetime: weapon.lifetime,
 			enemiesHit: [],
+			cellKeyX: null,
+			cellKeyY: null,
 		}
 	
 	
@@ -618,9 +759,46 @@ function fireWeapon(weapon)
 	
 	
 }
-
-function moveProjectile(projectile, frameDt)
+let meleeWeaponArrayList = [];
+let swingDirection = 1;
+function fireMeleeWeapon(weapon, cellMap)
 {
+	const meleeRange = weapon.range * ((weapon.shots / 5) + 1);
+	const target = findClosestEnemies(1, meleeRange + 15)[0];
+	if (!target) return false;
+	swingDirection *= -1;
+	const arcSize = weapon.arcSize;
+	const fireAngle = Math.atan2(target.y - player.y, target.x - player.x) - (swingDirection * arcSize / 2);
+	const angleIncrease = weapon.arcSize / weapon.lifetime * swingDirectio / ((weapon.shots / 5) + 1));
+	const sword = {
+		angle: fireAngle,
+		x: player.x + Math.cos(fireAngle) * 3,
+		y: player.y + Math.sin(fireAngle) * 3,
+		x2: player.x + Math.cos(fireAngle) * weapon.range,
+		y2: player.y + Math.sin(fireAngle) * weapon.range,
+		angleIncrease,
+		framesTillNextFire: (60 * weapon.fireRate / (weapon.shots / 5)),
+		velocity: weapon.velocity,
+		range: weapon.range * ((weapon.shots / 5) + 1),
+		damage: weapon.damage,
+		pierce: weapon.pierce,
+		lifetime: weapon.lifetime,
+		enemiesHit: [],
+		cellKeyX: null,
+		cellKeyY: null,
+		type: getWeapon().weaponType,
+	}
+	meleeWeaponArrayList.push(sword);
+	return true;
+}
+
+function moveProjectile(projectile, frameDt, cellMap)
+{
+	if (projectile.type === "melee")
+	{
+		moveMeleeWeapon(projectile, frameDt);
+		return;
+	}
 	projectile.x += Math.cos(projectile.angle) * projectile.velocity * frameDt;
 	projectile.y += Math.sin(projectile.angle) * projectile.velocity * frameDt;
 	projectile.lifetime -= frameDt;
@@ -629,15 +807,17 @@ function moveProjectile(projectile, frameDt)
 		projectileArrayList.splice(projectileArrayList.indexOf(projectile), 1);
 		return;
 	}
-	
-	for (const enemy of enemyarraylist)
+	const enemiesInRange = findNearbyEnemies(projectile, cellMap);
+	for (const enemy of enemiesInRange)
 	{
+		if (enemy.isDead) continue;
 		if (Math.hypot(projectile.x - enemy.x, projectile.y - enemy.y) < enemy.size - 2)
 		{
-			if (projectile.enemiesHit.includes(enemy)) return;
+			if (projectile.enemiesHit.includes(enemy)) continue;
 			projectile.enemiesHit.push(enemy);
 			enemy.health -= projectile.damage;
 			bounceEnemyFromProjectile(enemy, projectile);
+			enemy.timeSinceLastHit = framecount;
 			projectile.pierce -= 1;
 			if (projectile.pierce < 0)
 			{
@@ -654,31 +834,108 @@ function moveProjectile(projectile, frameDt)
 	}
 }
 
+function moveMeleeWeapon(weapon, frameDt)
+{
+	weapon.angle += weapon.angleIncrease * frameDt;
+	weapon.x = player.x + Math.cos(weapon.angle) * 3;
+	weapon.y = player.y + Math.sin(weapon.angle) * 3;
+	weapon.x2 = player.x + Math.cos(weapon.angle) * weapon.range;
+	weapon.y2 = player.y + Math.sin(weapon.angle) * weapon.range;
+	weapon.lifetime -= frameDt;
+	if (weapon.lifetime <= 0)
+	{
+		meleeWeaponArrayList.splice(meleeWeaponArrayList.indexOf(weapon), 1);
+		return;
+	}
+	
+	const segmentX = weapon.x2 - weapon.x;
+	const segmentY = weapon.y2 - weapon.y;
+	const segmentLengthSquared = segmentX * segmentX + segmentY * segmentY;
+	for (const enemy of enemyarraylist)
+	{
+		if (enemy.isDead) continue;
+		if (weapon.enemiesHit.includes(enemy)) continue;
+
+		const projection = Math.max(0, Math.min(1,
+			((enemy.x - weapon.x) * segmentX + (enemy.y - weapon.y) * segmentY)
+				/ segmentLengthSquared
+		));
+		const closestX = weapon.x + projection * segmentX;
+		const closestY = weapon.y + projection * segmentY;
+		const distanceToBlade = Math.hypot(enemy.x - closestX, enemy.y - closestY);
+		if (distanceToBlade > enemy.size / 2 + 3) continue;
+
+		weapon.enemiesHit.push(enemy);
+		enemy.health -= weapon.damage;
+		enemy.timeSinceLastHit = framecount;
+		bounceEnemyFromProjectile(enemy, weapon);
+		if (enemy.health <= 0)
+		{
+			removeEnemy(enemy);
+		}
+
+	}
+}
+
 function checkLevelUp()
 {
 	if (player.exp >= player.maxExp)
 	{
 		player.exp = 0;
 		player.level +=1;
-		player.maxExp *= 1.25;
-		player.maxHealth += 10;
+		player.maxExp *= 1.15;
+		
+		
+		let LPM;
+		if (player.level % 3 === 0)
+		{
+			LPM = Math.random() + 0.75;
+			if (LPM > 1.25)
+				{
+					getWeapon().pierce += 1;
+					createTextEntity("Pierce +1", player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+				} 
+		}
+		else if (player.level % 5 === 0)
+		{
+			LPM = Math.random() + 1;
+			if (LPM > 1.25)
+				{
+					getWeapon().shots += 1
+					createTextEntity("Shots +1", player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+				} 
+		}
+		else
+		{
+			LPM = Math.random() + 0.5;
+		}
+
+		if (player.level / 5 > getWeapon().shots && LPM > 1.45)
+		{
+			getWeapon().shots += 1;
+			createTextEntity("Shots +1", player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+		}
+
+		switch (Math.floor((Math.random() * 3) + 1))
+		{
+			case 1:
+				player.maxHealth += Math.ceil(10 * LPM * (player.maxHealth / 100));
+				createTextEntity("Health +" + (10 * LPM * (player.maxHealth / 100)).toFixed(2), player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+				break;
+			case 2:
+				getWeapon().fireRate *= (0.95 - (LPM / 15));
+				createTextEntity("Fire Rate x" + (0.05 + (LPM / 15)).toFixed(2), player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+				break;
+			case 3:
+				getWeapon().damage *= (1.05 + (LPM / 15));
+				createTextEntity("Damage x" + (1.05 + (LPM / 15)).toFixed(2), player.x, player.y - (20 * (textEntities.length + 1)), 90, "#bbbbbb", 18);
+				break;
+		}
 		player.health += (player.maxHealth * 0.25);
 		if (player.health > player.maxHealth) 
 		{
 			player.health = player.maxHealth;
 		}
-		getWeapon().fireRate *= 0.95;
-		getWeapon().damage *= 1.05;
-		
-		if (player.level % 5 === 0)
-			{
-				getWeapon().shots += 1;
-			}
-		if (player.level % 3 === 0)
-		{
-			getWeapon().pierce +=1;
-		}
-		
 	}
 	else
 	{
@@ -691,10 +948,10 @@ function testingLevelUp()
 	checkLevelUp();
 }
 
-function amountOfEnemiesInRange(enemy, range)
+function amountOfEnemiesInRange(enemy, range, cellMap)
 {
 	let i = 0;
-	for (const otherEnemy of enemyarraylist)
+	for (const otherEnemy of findNearbyEnemies(enemy, cellMap, range))
 	{
 		if (enemy.id !== otherEnemy.id)
 		{
@@ -710,25 +967,56 @@ function amountOfEnemiesInRange(enemy, range)
 
 function setFrameCountHigh()
 {
-	framecount = 150000;
+	framecount += 150000;
 }
 
 function assignCellsToEnemies()
 {
-	const cellMap = new Map()
+	const cellMap = new Map();
+	for (const enemy of enemyarraylist)
 	{
-		for (const enemy of enemyarraylist)
+		enemy.cellKeyX = Math.floor(enemy.x / CellSize);
+		enemy.cellKeyY = Math.floor(enemy.y / CellSize);
+		const cellKey = `${enemy.cellKeyX},${enemy.cellKeyY}`;
+		if (!cellMap.has(cellKey))
 		{
-			const cellKey = "X" + Math.floor(enemy.x / 25) + "Y" + Math.floor(enemy.y / 25);
-			if (!cellMap.has(cellKey)) 
-			{
-				cellMap.set(cellKey, []);
-			}
-			cellMap.get(cellKey).push(enemy);
-			enemy.cellKey = cellKey;
+			cellMap.set(cellKey, []);
 		}
+		cellMap.get(cellKey).push(enemy);
 	}
+	
 	return cellMap;
 }
+
+function findNearbyEnemies(enemyOrProjectile, cellMap)
+{
+	const nearbyEnemies = [];
+	const cellX = Math.floor(enemyOrProjectile.x / CellSize);
+	const cellY = Math.floor(enemyOrProjectile.y / CellSize);
+	const cellRange = 1
+	for (let x = cellX - cellRange; x <= cellX + cellRange; x++)
+	{
+		for (let y = cellY - cellRange; y <= cellY + cellRange; y++)
+		{
+			const enemiesInCell = cellMap.get(`${x},${y}`);
+			if (enemiesInCell) nearbyEnemies.push(...enemiesInCell);
+		}
+	}
+	return nearbyEnemies;
+}
+let textEntities = [];
+function createTextEntity(text, x, y, duration, color, fontSize)
+{
+	const textEntity = {
+		text: text,
+		x: x,
+		y: y,
+		duration: duration,
+		color: color || "#ffffff",
+		fontSize: fontSize || 16,
+	};
+	textEntities.push(textEntity);
+}
+
 
 requestAnimationFrame(frame);
